@@ -1,0 +1,11 @@
+{
+  "protocol": "openh.suturebot-sim-taskcompletion.v1",
+  "events": ["pickup", "handover", "insertion", "extraction", "knot_tie"],
+  "rollouts_per_event": 30,
+  "models": [
+    {"label": "Reference model A", "color": "#4178C9", "counts": [0, 0, 0, 0, 0], "kind": "reported",
+     "note": "kind 'reported': copied from an earlier chart, labels drawn as whole percents"},
+    {"label": "Reference model B", "color": "#1A3A56", "counts": [0, 0, 0, 0, 0], "kind": "measured",
+     "note": "kind 'measured': counts from a scored run, labels bold with one decimal and listed in the footnote"}
+  ]
+}

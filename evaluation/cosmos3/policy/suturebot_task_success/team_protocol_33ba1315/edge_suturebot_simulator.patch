@@ -1,0 +1,91 @@
+--- a/policy_eval/policies/cosmos3/cosmos3_client.py
++++ b/policy_eval/policies/cosmos3/cosmos3_client.py
+@@ -380,6 +380,8 @@
+             "prompt": prompt,
+             "domain_name": self._domain_name,
+             "image_size": self._image_size,
++            "seed": getattr(self, "_request_seed", 0),
++            "return_video": False,
+         }).encode("utf-8")
+         req = urllib.request.Request(
+             self._predict_url,
+--- a/policy_eval/cosmos_policy_eval_loop_execute.py
++++ b/policy_eval/cosmos_policy_eval_loop_execute.py
+@@ -564,7 +564,7 @@
+     return max_eval_steps
+ 
+ 
+-def process_single_generation_for_eval(pipe, policy, curr_frame, eval_params: dict):
++def process_single_generation_for_eval(pipe, policy, curr_frame, eval_params: dict, original_frame=None):
+     """
+     Process a single generation for evaluation with parameters from JSON.
+     """
+@@ -595,9 +595,31 @@
+     # Use a separate random state for step-level seed generation to ensure reproducibility
+     # This ensures that each evaluation with the same seed produces identical results
+     step_rng = np.random.RandomState(seed)
++    # Keep policy sampling reproducible independently of concurrent worker order.
++    policy_rng = np.random.RandomState(seed)
++    smoke_chunks = int(os.environ.get("COSMOS_EVAL_MAX_CHUNKS", "0"))
++    if smoke_chunks:
++        max_eval_steps = min(max_eval_steps, smoke_chunks * chunk_size * downsample_factor)
+ 
+     for i in range(0, max_eval_steps, chunk_size * downsample_factor):
+-        actions = policy.infer(curr_frame, prompt)
++        policy._request_seed = int(policy_rng.randint(0, 2**31 - 1))
++        # The simulator owns a letterboxed canvas; the policy owns its native
++        # camera presentation. Do not feed simulator padding as camera content.
++        observation = curr_frame
++        if original_frame is not None and eval_params["policy_model"] == "cosmos3":
++            if i == 0:
++                observation = original_frame
++            else:
++                source_h, source_w = original_frame.shape[:2]
++                target_h, target_w = curr_frame.shape[:2]
++                aspect = source_w / source_h
++                if aspect > target_w / target_h:
++                    content_w, content_h = target_w, int(target_w / aspect)
++                else:
++                    content_h, content_w = target_h, int(target_h * aspect)
++                y, x = (target_h - content_h) // 2, (target_w - content_w) // 2
++                observation = curr_frame[y:y + content_h, x:x + content_w]
++        actions = policy.infer(observation, prompt)
+         raw_chunk = getattr(policy, "_last_raw_chunk", None)
+         if raw_chunk is not None:
+             raw_action_chunks.append(raw_chunk.copy())
+@@ -620,7 +642,7 @@
+ 
+     # Concatenate predicted video chunks
+     video = torch.cat(
+-        [video_chunks[0]] + [chunk[:, :, :-1] for chunk in video_chunks[1:]], dim=2
++        [video_chunks[0]] + [chunk[:, :, 1:] for chunk in video_chunks[1:]], dim=2
+     )
+ 
+     if video is not None:
+@@ -769,8 +791,8 @@
+                     f"Initial frame not found: {initial_frame_path}"
+                 )
+ 
+-            curr_frame = imageio.v3.imread(initial_frame_path)
+-            curr_frame = preprocess_frame(curr_frame, video_size=[320, 512])
++            original_frame = imageio.v3.imread(initial_frame_path)
++            curr_frame = preprocess_frame(original_frame, video_size=[320, 512])
+             curr_frame = einops.rearrange(curr_frame, "c h w -> h w c")
+             curr_frame = curr_frame.cpu().numpy()
+ 
+@@ -782,6 +804,7 @@
+                 policy=policy,
+                 curr_frame=curr_frame,
+                 eval_params=eval_entry,
++                original_frame=original_frame,
+             )
+ 
+             # reset (stateful) policy for next evaluation/trial
+--- a/policy_eval/__init__.py
++++ b/policy_eval/__init__.py
+@@ -0,0 +1 @@
++"""Isolate the copied cosmos-surg-dvrk package from policy packages in other checkouts."""
+--- a/policy_eval/policies/__init__.py
++++ b/policy_eval/policies/__init__.py
+@@ -0,0 +1 @@
++"""Isolate the copied cosmos-surg-dvrk package from policy packages in other checkouts."""
